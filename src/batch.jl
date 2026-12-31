@@ -165,6 +165,24 @@ function add_var!(q, argtup, gcpres, ::Type{T}, argtupname, gcpresname, k) where
   end
 end
 
+# The workers read `argtup` and the arrays through raw pointers, so none may outlive the call.
+@noinline function wait_after_error(threadmask_tuple, nthread_tuple)
+  tid = 0x00000000
+  for (threadmask, nthread) ∈ zip(threadmask_tuple, nthread_tuple)
+    tm = mask(UnsignedIteratorEarlyStop(threadmask, nthread))
+    while tm ≠ zero(tm)
+      tz = trailing_zeros(tm) % UInt32
+      tz += 0x00000001
+      tm >>>= tz
+      tid += tz
+      try
+        ThreadingUtilities.wait(tid)
+      catch
+      end
+    end
+  end
+end
+
 @generated function _batch_no_reserve(
   f!::F,
   needtid::Val{S},
@@ -243,20 +261,25 @@ end
       end
       Nr = (Nr - nthread) % Int
     end
-    $rem_quote
-    tid = 0x00000000
-    for (threadmask, nthread) ∈ zip(threadmask_tuple, nthread_tuple)
-      tm = mask(UnsignedIteratorEarlyStop(threadmask, nthread))
-      while tm ≠ zero(tm)
-        # assume(tm ≠ zero(tm))
-        tz = trailing_zeros(tm) % UInt32
-        tz += 0x00000001
-        tm >>>= tz
-        tid += tz
-        # @show tid, ThreadingUtilities._atomic_state(tid)
-        ThreadingUtilities.wait(tid)
-        $update_retv
+    try
+      $rem_quote
+      tid = 0x00000000
+      for (threadmask, nthread) ∈ zip(threadmask_tuple, nthread_tuple)
+        tm = mask(UnsignedIteratorEarlyStop(threadmask, nthread))
+        while tm ≠ zero(tm)
+          # assume(tm ≠ zero(tm))
+          tz = trailing_zeros(tm) % UInt32
+          tz += 0x00000001
+          tm >>>= tz
+          tid += tz
+          # @show tid, ThreadingUtilities._atomic_state(tid)
+          ThreadingUtilities.wait(tid)
+          $update_retv
+        end
       end
+    catch
+      wait_after_error(threadmask_tuple, nthread_tuple)
+      rethrow()
     end
     free_threads!(torelease_tuple)
     $ret_quote

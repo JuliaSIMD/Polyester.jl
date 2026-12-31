@@ -753,6 +753,29 @@ end
   end
 end
 
+@testset "issue #174" begin
+  # https://github.com/JuliaSIMD/Polyester.jl/issues/174
+  function issue174_throw!(finished, isbad)
+    @batch per = thread for i in 1:100
+      isbad(i) && error("expected error")
+      start = time_ns()
+      while time_ns() - start < 200_000
+      end
+      Threads.atomic_add!(finished, 1)
+    end
+  end
+
+  # The calling thread runs the last chunk, a worker runs the first one
+  for isbad in (>(50), ==(1))
+    finished = Threads.Atomic{Int}(0)
+    @test_throws Exception issue174_throw!(finished, isbad)
+    finished_at_return = finished[]
+    sleep(0.1)
+    @test finished[] == finished_at_return
+    Polyester.reset_threads!()
+  end
+end
+
 @testset "issue #119" begin
   # https://github.com/JuliaSIMD/Polyester.jl/issues/119
   function find_call_to_nthreads(expr)
